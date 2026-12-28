@@ -24,13 +24,14 @@ which defeats the point of an independent approval record.
 2. Open a PR. GitHub Actions runs `scripts/validate.py` automatically
    — schema check plus policy lints (placeholder prompts, action-capable
    tools missing the approval flag, id/directory mismatches).
-3. A human reviews and approves the PR. **Set up branch protection on
-   `main` requiring at least one approving review and the validation
-   check to pass before merge is allowed** — without this, the workflow
-   is advisory, not enforced.
-4. On merge, n8n detects the approved PR and runs the promotion process,
-   which hashes the file content and inserts a row into
-   `audit.agent_versions`.
+3. Require PRs and the validation check on `main`. With one maintainer,
+   require 0 approving reviews; raise this to 1 when a second reviewer
+   joins. Every PR other than the owner's own PR merged by the owner
+   without a final-head approval needs an `APPROVED` review of its final
+   head commit.
+4. On merge, n8n promotes the PR. If the owner both wrote and merged
+   their own PR without a review, the record uses
+   `self-approved:<login>`; this is not an independent review.
 5. That row's `content_hash` becomes the `agent_version_hash` your
    agent runtime should pass into every row it writes to
    `audit.agent_event_log` for executions using this version.
@@ -47,14 +48,21 @@ GitHub-hosted runners cannot reach the LAN-only Postgres database, and
 the n8n workflow avoids exposing that database to the internet.
 
 Until n8n promotion is active, run `scripts/promote.py` manually after
-each approved merge. Pass the GitHub username of the reviewer who approved the PR, not the person who merged it.
+each merge. For an owner self-merged PR without a review, pass
+`self-approved:<login>` as the approver. For any other PR, pass the
+GitHub username of the reviewer who approved its final head commit, not
+the person who merged it.
 Promotion remains separate from deployment.
 
 ## Known gaps
 
 - n8n promotion is not active yet. Until activation, use the documented
   manual promotion process.
-- A PR without an approval on its final head commit, or with an
+- An owner-authored PR merged by the owner without an `APPROVED` review
+  of its final head commit is recorded as `self-approved:<login>`, not
+  as an independent review. Every other PR needs an `APPROVED` review
+  of its final head commit.
+- A non-owner-self-merged PR without that approval, or any PR with an
   outstanding latest `CHANGES_REQUESTED` review, stops the queue.
   Resolve the review or processing failure and rerun before later PRs
   can be promoted.

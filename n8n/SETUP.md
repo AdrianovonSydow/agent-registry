@@ -20,10 +20,12 @@ so a 5-minute polling lag costs nothing on the traceability claim.
 4. If no agent files remain, it advances the cursor for that PR and
    continues.
 5. Otherwise, it fetches that PR's reviews once. For each reviewer, it
-   considers their latest non-`COMMENTED` review. At least one latest
-   review must be `APPROVED` on the PR's final head commit, and no
-   reviewer's latest state may be `CHANGES_REQUESTED`. If either check
-   fails, the workflow stops at that PR.
+   considers their latest non-`COMMENTED` review. An owner-authored PR
+   merged by the owner without an `APPROVED` review of its final head
+   commit is recorded with approver `self-approved:<login>`; this is
+   not an independent review. Any other PR requires at least one latest
+   `APPROVED` review on its final head commit. In both cases, no
+   reviewer's latest state may be `CHANGES_REQUESTED`.
 6. It hashes and inserts every remaining agent file from that PR.
    Inserts use `(agent_id, git_commit)` for idempotency; a conflict is
    treated as already recorded so a retry can complete.
@@ -55,6 +57,13 @@ Two things need editing before this runs:
   repo name.
 - Every node showing `REPLACE_WITH_CREDENTIAL_ID`: attach real
   credentials (see step 4).
+
+On `main`, require a pull request and the validation status check.
+While there is one maintainer, set required approving reviews to 0;
+raise this to 1 when a second reviewer joins. An owner self-merged PR
+without review is recorded as `self-approved:<login>`, not as an
+independent review. Every other PR still requires an `APPROVED` review
+of its final head commit.
 
 ## 4. Credentials
 
@@ -98,14 +107,20 @@ no GitHub-side webhook configuration needed at all.
 
 ## When a PR blocks the queue
 
-The workflow stops at the first PR with a missing final-head approval,
-an outstanding latest `CHANGES_REQUESTED` review, or an API/Postgres
-failure. Later PRs remain queued. Inspect the failed n8n execution,
-resolve the review or transient error, then rerun the workflow; any
-agent rows already inserted for that PR are safe to retry. Do not move
-the bookmark past an unresolved PR. If an authorized decision is made
-to skip it, document that disposition before manually advancing the
-composite cursor.
+The workflow stops at the first non-owner-self-merged PR with a missing
+final-head approval, any PR with an outstanding latest
+`CHANGES_REQUESTED` review, or an API/Postgres failure. Later PRs remain
+queued. Inspect the failed n8n execution, resolve the review or
+transient error, then rerun the workflow; any agent rows already
+inserted for that PR are safe to retry. Do not move the bookmark past an
+unresolved PR. If an authorized decision is made to skip it, document
+that disposition before manually advancing the composite cursor.
+
+The owner self-merge exception applies only when the owner authored and
+merged the PR without an independent review. While running
+`scripts/promote.py` by hand for that case, pass
+`self-approved:<login>` as the approver. For any other PR, pass the
+reviewer's GitHub username.
 
 Polling runs every 5 minutes, and GitHub API throttling can delay a run.
 Both delay processing but do not move the bookmark past an incomplete

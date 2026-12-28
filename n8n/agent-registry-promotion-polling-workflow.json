@@ -338,6 +338,42 @@
       }
     },
     {
+      "id": "get-pr-details",
+      "name": "Get PR Details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2620,
+        -180
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $json.repo_full_name }}/pulls/{{ $json.pr_number }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "options": {}
+      },
+      "credentials": {
+        "githubApi": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "GitHub - agent registry read"
+        }
+      }
+    },
+    {
+      "id": "add-merge-details",
+      "name": "Add Merge Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2620,
+        -360
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const ctx = $('Any Agent Files?').item.json;\nif ($json.number !== ctx.pr_number) {\n  throw new Error(`PR details do not match PR ${ctx.pr_number}`);\n}\nreturn { json: {\n  ...ctx,\n  pr_author: $json.user?.login ?? null,\n  merged_by: $json.merged_by?.login ?? null,\n  repo_owner: $json.base?.repo?.owner?.login ?? null\n} };\n"
+      }
+    },
+    {
       "id": "7",
       "name": "Get PR Reviews",
       "type": "n8n-nodes-base.httpRequest",
@@ -415,7 +451,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const items = $input.all().map(item => item.json);\nconst pr = items[0];\nconst reviews = items.filter(item => item.state && item.user?.login && item.submitted_at);\nconst latestByReviewer = new Map();\nfor (const review of reviews) {\n  if (review.state === 'COMMENTED') continue;\n  const previous = latestByReviewer.get(review.user.login);\n  const reviewTime = Date.parse(review.submitted_at);\n  const previousTime = previous ? Date.parse(previous.submitted_at) : -Infinity;\n  if (!previous || reviewTime > previousTime || (reviewTime === previousTime && review.id > previous.id)) {\n    latestByReviewer.set(review.user.login, review);\n  }\n}\nconst latestReviews = [...latestByReviewer.values()];\nif (latestReviews.some(review => review.state === 'CHANGES_REQUESTED')) {\n  throw new Error(`PR ${pr.pr_number} is blocked by an outstanding CHANGES_REQUESTED review`);\n}\nconst approvals = latestReviews.filter(review => review.state === 'APPROVED' && review.commit_id === pr.head_sha);\nif (approvals.length === 0) {\n  throw new Error(`PR ${pr.pr_number} has no latest APPROVED review for its final head commit`);\n}\napprovals.sort((a, b) => Date.parse(b.submitted_at) - Date.parse(a.submitted_at));\nreturn [{ json: { ...pr, approver: approvals[0].user.login } }];\n"
+        "jsCode": "const items = $input.all().map(item => item.json);\nconst pr = items[0];\nconst reviews = items.filter(item => item.state && item.user?.login && item.submitted_at);\nconst latestByReviewer = new Map();\nfor (const review of reviews) {\n  if (review.state === 'COMMENTED') continue;\n  const previous = latestByReviewer.get(review.user.login);\n  const reviewTime = Date.parse(review.submitted_at);\n  const previousTime = previous ? Date.parse(previous.submitted_at) : -Infinity;\n  if (!previous || reviewTime > previousTime || (reviewTime === previousTime && review.id > previous.id)) {\n    latestByReviewer.set(review.user.login, review);\n  }\n}\nconst latestReviews = [...latestByReviewer.values()];\nif (latestReviews.some(review => review.state === 'CHANGES_REQUESTED')) {\n  throw new Error(`PR ${pr.pr_number} is blocked by an outstanding CHANGES_REQUESTED review`);\n}\nconst approvals = latestReviews.filter(review => review.state === 'APPROVED' && review.commit_id === pr.head_sha);\nif (approvals.length === 0 && pr.repo_owner &&\n    pr.pr_author === pr.repo_owner && pr.merged_by === pr.repo_owner) {\n  // The owner wrote and merged this PR with no independent review.\n  return [{ json: { ...pr, approver: `self-approved:${pr.repo_owner}` } }];\n}\nif (approvals.length === 0) {\n  throw new Error(`PR ${pr.pr_number} has no latest APPROVED review for its final head commit`);\n}\napprovals.sort((a, b) => Date.parse(b.submitted_at) - Date.parse(a.submitted_at));\nreturn [{ json: { ...pr, approver: approvals[0].user.login } }];\n"
       }
     },
     {
@@ -703,12 +739,7 @@
       "main": [
         [
           {
-            "node": "Get PR Reviews",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Attach PR Context To Reviews",
+            "node": "Get PR Details",
             "type": "main",
             "index": 0
           }
@@ -826,6 +857,33 @@
         [
           {
             "node": "Compute Content Hash",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add Merge Details": {
+      "main": [
+        [
+          {
+            "node": "Get PR Reviews",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Attach PR Context To Reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PR Details": {
+      "main": [
+        [
+          {
+            "node": "Add Merge Details",
             "type": "main",
             "index": 0
           }
