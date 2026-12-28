@@ -28,40 +28,34 @@ which defeats the point of an independent approval record.
    `main` requiring at least one approving review and the validation
    check to pass before merge is allowed** — without this, the workflow
    is advisory, not enforced.
-4. On merge, the promotion step should run `scripts/promote.py
-   <agent_id> <commit_sha> <approver>`, which hashes the file content
-   and inserts a row into `audit.agent_versions`.
+4. On merge, n8n detects the approved PR and runs the promotion process,
+   which hashes the file content and inserts a row into
+   `audit.agent_versions`.
 5. That row's `content_hash` becomes the `agent_version_hash` your
    agent runtime should pass into every row it writes to
    `audit.agent_event_log` for executions using this version.
 
-## Known gap: GitHub Actions can't reach your Postgres
+## Promotion path
 
-Your database is at `192.168.68.65`, LAN-only. GitHub-hosted runners
-have no path to it. Before relying on `.github/workflows/validate.yml`'s
-promote job, do one of:
+n8n is the intended promotion path but is not active yet. It will poll
+GitHub for merged PRs, check the PR reviews for an approver, hash the
+approved `agent.yaml` content at the merge commit, and insert a row into
+`audit.agent_versions` using credentials already scoped on the LAN.
 
-- **Self-hosted runner** (install on the NUC, polls GitHub, no inbound
-  ports needed) — heavier to maintain but keeps everything in GitHub.
-- **n8n webhook** (recommended, reuses what you already run): configure
-  a GitHub webhook on this repo for the `pull_request` merged event,
-  pointed at an n8n workflow that runs `promote.py` (or replicates its
-  logic in an n8n Postgres node) using credentials already scoped on
-  your LAN. This avoids exposing the database to the internet at all.
+GitHub Actions validates agent definitions but does not promote them.
+GitHub-hosted runners cannot reach the LAN-only Postgres database, and
+the n8n workflow avoids exposing that database to the internet.
 
-Until one of these is wired up, run `scripts/promote.py` manually
-after each approved merge — it still produces a correct, auditable
-row, it's just not automatic yet.
+Until n8n promotion is active, run `scripts/promote.py` manually after
+each approved merge. Pass the GitHub username of the reviewer who approved the PR, not the person who merged it.
+Promotion remains separate from deployment.
 
-## Known gap: approver identity in the workflow file
+## Known gaps
 
-The `validate.yml` workflow has a placeholder for looking up who
-actually approved the PR (GitHub's merge-commit author is usually
-the person who clicked "merge," not necessarily the reviewer who
-approved — these can differ). Before this is anything beyond a
-prototype, that step needs to call the GitHub API
-(`gh api repos/{owner}/{repo}/pulls/{pr}/reviews`) to pull the actual
-approving reviewer(s), not assume the committer.
+- The bookmark can advance past failed promotions, allowing a promotion
+  to be missed.
+- Approvers can be mixed up when several PRs are processed together.
+- Approvals can be stale after a force-push.
 
 ## Setup checklist
 
@@ -72,6 +66,7 @@ approving reviewer(s), not assume the committer.
    this structure.
 3. Enable branch protection on `main`: require PR review, require
    the validation status check.
-4. Wire up promotion via n8n or a self-hosted runner (see above).
-5. Add `AUDIT_DB_*` secrets to the repo (or to the n8n credential
-   store, if going that route).
+4. Fix the known gaps, then configure and activate the n8n polling
+   workflow as the intended promotion path (see `n8n/SETUP.md`).
+5. Store the n8n GitHub and Postgres credentials in the n8n credential
+   store.
