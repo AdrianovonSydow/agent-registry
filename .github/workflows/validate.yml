@@ -1,13 +1,12 @@
-name: Agent Definition Validation & Promotion
+name: Agent Definition Validation
 
 on:
   pull_request:
-    paths:
-      - 'agents/**/agent.yaml'
   push:
     branches: [main]
-    paths:
-      - 'agents/**/agent.yaml'
+
+permissions:
+  contents: read
 
 jobs:
   validate:
