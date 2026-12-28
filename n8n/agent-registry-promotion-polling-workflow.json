@@ -6,9 +6,19 @@
       "name": "Schedule (every 5 min)",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1,
-      "position": [200, 300],
+      "position": [
+        200,
+        300
+      ],
       "parameters": {
-        "rule": { "interval": [{ "field": "minutes", "minutesInterval": 5 }] }
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
       }
     },
     {
@@ -16,13 +26,33 @@
       "name": "Get Last Checked Timestamp",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2,
-      "position": [420, 300],
+      "position": [
+        420,
+        300
+      ],
       "parameters": {
         "operation": "executeQuery",
         "query": "SELECT value FROM ops.poll_state WHERE key = 'agent_registry_last_merged_at';"
       },
       "credentials": {
-        "postgres": { "id": "REPLACE_WITH_CREDENTIAL_ID", "name": "Postgres - audit_promoter" }
+        "postgres": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "Postgres - audit_promoter"
+        }
+      }
+    },
+    {
+      "id": "13",
+      "name": "Parse Poll Cursor",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        620,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const raw = $json.value;\nlet cursor;\ntry {\n  cursor = JSON.parse(raw);\n} catch {\n  cursor = { merged_at: raw, pr_number: 0 };\n}\nif (!cursor || !cursor.merged_at || !Number.isFinite(Date.parse(cursor.merged_at))) {\n  throw new Error('Invalid agent promotion poll cursor');\n}\nconst prNumber = Number(cursor.pr_number ?? 0);\nif (!Number.isInteger(prNumber) || prNumber < 0) {\n  throw new Error('Invalid PR number in agent promotion poll cursor');\n}\nreturn { json: { cursor_merged_at: new Date(cursor.merged_at).toISOString(), cursor_pr_number: prNumber } };\n"
       }
     },
     {
@@ -30,7 +60,10 @@
       "name": "Get Recently Closed PRs",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4,
-      "position": [640, 300],
+      "position": [
+        640,
+        300
+      ],
       "parameters": {
         "url": "https://api.github.com/repos/REPLACE_OWNER/REPLACE_REPO/pulls",
         "authentication": "predefinedCredentialType",
@@ -38,17 +71,70 @@
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
-            { "name": "state", "value": "closed" },
-            { "name": "base", "value": "main" },
-            { "name": "sort", "value": "updated" },
-            { "name": "direction", "value": "desc" },
-            { "name": "per_page", "value": "30" }
+            {
+              "name": "state",
+              "value": "closed"
+            },
+            {
+              "name": "base",
+              "value": "main"
+            },
+            {
+              "name": "sort",
+              "value": "created"
+            },
+            {
+              "name": "direction",
+              "value": "asc"
+            },
+            {
+              "name": "per_page",
+              "value": "100"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            }
           ]
         },
-        "options": {}
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "responseIsEmpty"
+            }
+          }
+        }
       },
       "credentials": {
-        "githubApi": { "id": "REPLACE_WITH_CREDENTIAL_ID", "name": "GitHub - agent registry read" }
+        "githubApi": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "GitHub - agent registry read"
+        }
+      }
+    },
+    {
+      "id": "14",
+      "name": "Combine Cursor With PRs",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        860,
+        180
+      ],
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
       }
     },
     {
@@ -56,9 +142,85 @@
       "name": "Filter Newly Merged",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [860, 300],
+      "position": [
+        1080,
+        180
+      ],
       "parameters": {
-        "jsCode": "// Only keep PRs that: actually merged (not just closed), merged after\n// the last timestamp we processed, and merged into main (already\n// filtered by the API query, double-checked here defensively).\nconst lastCheckedRow = $('Get Last Checked Timestamp').first();\nconst lastChecked = new Date(lastCheckedRow.json.value);\n\nconst prs = $input.all().map(i => i.json);\nconst newlyMerged = prs.filter(pr =>\n  pr.merged_at !== null &&\n  new Date(pr.merged_at) > lastChecked &&\n  pr.base.ref === 'main'\n);\n\nif (newlyMerged.length === 0) {\n  return []; // nothing new -- downstream nodes simply won't run\n}\n\nreturn newlyMerged.map(pr => ({\n  json: {\n    repo_full_name: pr.base.repo.full_name,\n    pr_number: pr.number,\n    merge_commit_sha: pr.merge_commit_sha,\n    merged_at: pr.merged_at\n  }\n}));\n"
+        "mode": "runOnceForEachItem",
+        "jsCode": "const pr = $json;\nconst mergedAt = Date.parse(pr.merged_at || '');\nconst cursorAt = Date.parse(pr.cursor_merged_at || '');\nconst prNumber = Number(pr.number);\nconst cursorNumber = Number(pr.cursor_pr_number);\nconst isNew = pr.base?.ref === 'main' && Number.isFinite(mergedAt) && Number.isFinite(cursorAt) && Number.isInteger(prNumber) &&\n  (mergedAt > cursorAt || (mergedAt === cursorAt && prNumber > cursorNumber));\nreturn { json: {\n  is_new: isNew,\n  repo_full_name: pr.base.repo.full_name,\n  pr_number: prNumber,\n  base_ref: pr.base.ref,\n  merge_commit_sha: pr.merge_commit_sha,\n  merged_at: pr.merged_at,\n  head_sha: pr.head.sha\n} };\n"
+      }
+    },
+    {
+      "id": "17",
+      "name": "Keep Newly Merged Into Main",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1300,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "keep-new-main-pr",
+              "leftValue": "={{ $json.is_new }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "15",
+      "name": "Sort PRs Oldest First",
+      "type": "n8n-nodes-base.sort",
+      "typeVersion": 1,
+      "position": [
+        1520,
+        100
+      ],
+      "parameters": {
+        "options": {},
+        "sortFieldsUi": {
+          "sortField": [
+            {
+              "fieldName": "merged_at",
+              "order": "ascending"
+            },
+            {
+              "fieldName": "pr_number",
+              "order": "ascending"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "16",
+      "name": "Process PRs",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1740,
+        100
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
       }
     },
     {
@@ -66,15 +228,66 @@
       "name": "Get Changed Files",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4,
-      "position": [1080, 300],
+      "position": [
+        1960,
+        100
+      ],
       "parameters": {
         "url": "=https://api.github.com/repos/{{ $json.repo_full_name }}/pulls/{{ $json.pr_number }}/files",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "githubApi",
-        "options": {}
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "per_page",
+              "value": "100"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "responseIsEmpty"
+            }
+          }
+        }
       },
+      "alwaysOutputData": true,
       "credentials": {
-        "githubApi": { "id": "REPLACE_WITH_CREDENTIAL_ID", "name": "GitHub - agent registry read" }
+        "githubApi": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "GitHub - agent registry read"
+        }
+      }
+    },
+    {
+      "id": "21",
+      "name": "Attach PR Context To Files",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        2180,
+        220
+      ],
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
       }
     },
     {
@@ -82,9 +295,46 @@
       "name": "Filter Changed agent.yaml Files",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1300, 300],
+      "position": [
+        2180,
+        100
+      ],
       "parameters": {
-        "jsCode": "// Re-attach PR context to each matching file, since the files\n// endpoint response doesn't carry it.\nconst prCtxList = $('Filter Newly Merged').all().map(i => i.json);\n\nconst results = [];\nfor (const item of $input.all()) {\n  const filename = item.json.filename;\n  const match = filename.match(/^agents\\/([a-z0-9-]+)\\/agent\\.yaml$/);\n  if (!match) continue;\n\n  // Find which PR this file result belongs to by matching against\n  // the pairedItem index n8n tracks automatically.\n  const prCtx = prCtxList[item.pairedItem.item];\n  results.push({\n    json: {\n      agent_id: match[1],\n      filename,\n      repo_full_name: prCtx.repo_full_name,\n      pr_number: prCtx.pr_number,\n      merge_commit_sha: prCtx.merge_commit_sha,\n      merged_at: prCtx.merged_at\n    }\n  });\n}\nreturn results;\n"
+        "mode": "runOnceForAllItems",
+        "jsCode": "const input = $input.all().map(item => item.json);\nconst first = input[0] || {};\nconst pr = {\n  repo_full_name: first.repo_full_name,\n  pr_number: first.pr_number,\n  base_ref: first.base_ref,\n  merge_commit_sha: first.merge_commit_sha,\n  merged_at: first.merged_at,\n  head_sha: first.head_sha\n};\nconst agentFiles = [];\nfor (const file of input) {\n  if (file.status === 'removed') continue;\n  const match = (file.filename || '').match(/^agents\\/([a-z0-9-]+)\\/agent\\.yaml$/);\n  if (match) agentFiles.push({ agent_id: match[1], filename: file.filename });\n}\nreturn [{ json: { ...pr, agent_files: agentFiles } }];\n"
+      }
+    },
+    {
+      "id": "18",
+      "name": "Any Agent Files?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-agent-files",
+              "leftValue": "={{ $json.agent_files.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
       }
     },
     {
@@ -92,15 +342,66 @@
       "name": "Get PR Reviews",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4,
-      "position": [1520, 300],
+      "position": [
+        2620,
+        0
+      ],
       "parameters": {
         "url": "=https://api.github.com/repos/{{ $json.repo_full_name }}/pulls/{{ $json.pr_number }}/reviews",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "githubApi",
-        "options": {}
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "per_page",
+              "value": "100"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "responseIsEmpty"
+            }
+          }
+        }
       },
+      "alwaysOutputData": true,
       "credentials": {
-        "githubApi": { "id": "REPLACE_WITH_CREDENTIAL_ID", "name": "GitHub - agent registry read" }
+        "githubApi": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "GitHub - agent registry read"
+        }
+      }
+    },
+    {
+      "id": "22",
+      "name": "Attach PR Context To Reviews",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        2840,
+        180
+      ],
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
       }
     },
     {
@@ -108,9 +409,28 @@
       "name": "Pick Latest Approver",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1740, 300],
+      "position": [
+        3060,
+        0
+      ],
       "parameters": {
-        "jsCode": "const reviews = $input.all().map(i => i.json);\nconst approvals = reviews.filter(r => r.state === 'APPROVED');\nif (approvals.length === 0) {\n  throw new Error('No approved review found on this PR -- refusing to promote an unapproved merge');\n}\napprovals.sort((a, b) => new Date(b.submitted_at) - new Date(a.submitted_at));\nconst approver = approvals[0].user.login;\n\nconst ctx = $('Filter Changed agent.yaml Files').first().json;\nreturn [{ json: { ...ctx, approver } }];\n"
+        "mode": "runOnceForAllItems",
+        "jsCode": "const items = $input.all().map(item => item.json);\nconst pr = items[0];\nconst reviews = items.filter(item => item.state && item.user?.login && item.submitted_at);\nconst latestByReviewer = new Map();\nfor (const review of reviews) {\n  if (review.state === 'COMMENTED') continue;\n  const previous = latestByReviewer.get(review.user.login);\n  const reviewTime = Date.parse(review.submitted_at);\n  const previousTime = previous ? Date.parse(previous.submitted_at) : -Infinity;\n  if (!previous || reviewTime > previousTime || (reviewTime === previousTime && review.id > previous.id)) {\n    latestByReviewer.set(review.user.login, review);\n  }\n}\nconst latestReviews = [...latestByReviewer.values()];\nif (latestReviews.some(review => review.state === 'CHANGES_REQUESTED')) {\n  throw new Error(`PR ${pr.pr_number} is blocked by an outstanding CHANGES_REQUESTED review`);\n}\nconst approvals = latestReviews.filter(review => review.state === 'APPROVED' && review.commit_id === pr.head_sha);\nif (approvals.length === 0) {\n  throw new Error(`PR ${pr.pr_number} has no latest APPROVED review for its final head commit`);\n}\napprovals.sort((a, b) => Date.parse(b.submitted_at) - Date.parse(a.submitted_at));\nreturn [{ json: { ...pr, approver: approvals[0].user.login } }];\n"
+      }
+    },
+    {
+      "id": "19",
+      "name": "Split Out Agent Files",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3280,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "agent_files",
+        "include": "allOtherFields",
+        "options": {}
       }
     },
     {
@@ -118,25 +438,59 @@
       "name": "Get File Content At Merge Commit",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4,
-      "position": [1960, 300],
+      "position": [
+        3500,
+        0
+      ],
       "parameters": {
-        "url": "=https://raw.githubusercontent.com/{{ $json.repo_full_name }}/{{ $json.merge_commit_sha }}/agents/{{ $json.agent_id }}/agent.yaml",
+        "url": "=https://raw.githubusercontent.com/{{ $json.repo_full_name }}/{{ $json.merge_commit_sha }}/agents/{{ $json.agent_files.agent_id }}/agent.yaml",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "githubApi",
-        "options": { "response": { "response": { "responseFormat": "text" } } }
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
       },
       "credentials": {
-        "githubApi": { "id": "REPLACE_WITH_CREDENTIAL_ID", "name": "GitHub - agent registry read" }
+        "githubApi": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "GitHub - agent registry read"
+        }
       }
     },
     {
       "id": "10",
-      "name": "Compute Content Hash",
+      "name": "Prepare Agent Record",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [2180, 300],
+      "position": [
+        3720,
+        0
+      ],
       "parameters": {
-        "jsCode": "const crypto = require('crypto');\nconst ctx = $('Pick Latest Approver').first().json;\nconst content = $input.first().json.data || $input.first().json;\nconst hash = crypto.createHash('sha256').update(content, 'utf8').digest('hex');\n\nreturn [{\n  json: {\n    agent_id: ctx.agent_id,\n    git_commit: ctx.merge_commit_sha,\n    content_hash: hash,\n    approver: ctx.approver,\n    raw_content: content,\n    merged_at: ctx.merged_at\n  }\n}];\n"
+        "mode": "runOnceForEachItem",
+        "jsCode": "const ctx = $('Split Out Agent Files').item.json;\nconst file = ctx.agent_files;\nconst content = $json.data ?? $json;\nif (typeof content !== 'string' || content.length === 0) {\n  throw new Error(`Could not read ${file.filename} at the merge commit`);\n}\nreturn { json: {\n  agent_id: file.agent_id,\n  git_commit: ctx.merge_commit_sha,\n  approver: ctx.approver,\n  raw_content: content,\n  merged_at: ctx.merged_at,\n  pr_number: ctx.pr_number\n} };\n"
+      }
+    },
+    {
+      "id": "compute-content-hash",
+      "name": "Compute Content Hash",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        3720,
+        180
+      ],
+      "parameters": {
+        "action": "hash",
+        "type": "SHA256",
+        "binaryData": false,
+        "value": "={{ $json.raw_content }}",
+        "dataPropertyName": "content_hash",
+        "encoding": "hex"
       }
     },
     {
@@ -144,16 +498,36 @@
       "name": "Insert agent_versions Row",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2,
-      "position": [2400, 300],
+      "position": [
+        3940,
+        0
+      ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO audit.agent_versions (agent_id, git_commit, content_hash, approver, raw_content)\nVALUES ($1, $2, $3, $4, $5)\nON CONFLICT (agent_id, git_commit) DO NOTHING\nRETURNING version_id, agent_id, content_hash;",
+        "query": "WITH inserted AS (\n  INSERT INTO audit.agent_versions (agent_id, git_commit, content_hash, approver, raw_content)\n  VALUES ($1, $2, $3, $4, $5)\n  ON CONFLICT (agent_id, git_commit) DO NOTHING\n  RETURNING 1\n)\nSELECT $6::timestamptz AS merged_at, $7::bigint AS pr_number;",
         "options": {
-          "queryReplacement": "={{ [$json.agent_id, $json.git_commit, $json.content_hash, $json.approver, $json.raw_content] }}"
+          "queryReplacement": "={{ [$json.agent_id, $json.git_commit, $json.content_hash, $json.approver, $json.raw_content, $json.merged_at, $json.pr_number] }}"
         }
       },
       "credentials": {
-        "postgres": { "id": "REPLACE_WITH_CREDENTIAL_ID", "name": "Postgres - audit_promoter" }
+        "postgres": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "Postgres - audit_promoter"
+        }
+      }
+    },
+    {
+      "id": "20",
+      "name": "Collapse Agent Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4160,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const results = $input.all().map(item => item.json);\nif (results.length === 0) throw new Error('No agent insert results returned for this PR');\nconst prNumber = results[0].pr_number;\nconst mergedAt = results[0].merged_at;\nif (results.some(result => result.pr_number !== prNumber || result.merged_at !== mergedAt)) {\n  throw new Error('Agent insert results contain more than one PR');\n}\nreturn [{ json: { pr_number: prNumber, merged_at: mergedAt } }];\n"
       }
     },
     {
@@ -161,30 +535,302 @@
       "name": "Update Last Checked Timestamp",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2,
-      "position": [2620, 300],
+      "position": [
+        4380,
+        100
+      ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE ops.poll_state SET value = $1, updated_at = clock_timestamp() WHERE key = 'agent_registry_last_merged_at';",
+        "query": "UPDATE ops.poll_state SET value = json_build_object('merged_at', $1::timestamptz, 'pr_number', $2::bigint)::text, updated_at = clock_timestamp() WHERE key = 'agent_registry_last_merged_at' RETURNING value;",
         "options": {
-          "queryReplacement": "={{ [ new Date(Math.max(...$('Filter Newly Merged').all().map(i => new Date(i.json.merged_at).getTime()))).toISOString() ] }}"
+          "queryReplacement": "={{ [$json.merged_at, $json.pr_number] }}"
         }
       },
       "credentials": {
-        "postgres": { "id": "REPLACE_WITH_CREDENTIAL_ID", "name": "Postgres - audit_promoter" }
+        "postgres": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "Postgres - audit_promoter"
+        }
       }
     }
   ],
   "connections": {
-    "Schedule (every 5 min)": { "main": [[{ "node": "Get Last Checked Timestamp", "type": "main", "index": 0 }]] },
-    "Get Last Checked Timestamp": { "main": [[{ "node": "Get Recently Closed PRs", "type": "main", "index": 0 }]] },
-    "Get Recently Closed PRs": { "main": [[{ "node": "Filter Newly Merged", "type": "main", "index": 0 }]] },
-    "Filter Newly Merged": { "main": [[{ "node": "Get Changed Files", "type": "main", "index": 0 }]] },
-    "Get Changed Files": { "main": [[{ "node": "Filter Changed agent.yaml Files", "type": "main", "index": 0 }]] },
-    "Filter Changed agent.yaml Files": { "main": [[{ "node": "Get PR Reviews", "type": "main", "index": 0 }]] },
-    "Get PR Reviews": { "main": [[{ "node": "Pick Latest Approver", "type": "main", "index": 0 }]] },
-    "Pick Latest Approver": { "main": [[{ "node": "Get File Content At Merge Commit", "type": "main", "index": 0 }]] },
-    "Get File Content At Merge Commit": { "main": [[{ "node": "Compute Content Hash", "type": "main", "index": 0 }]] },
-    "Compute Content Hash": { "main": [[{ "node": "Insert agent_versions Row", "type": "main", "index": 0 }]] },
-    "Insert agent_versions Row": { "main": [[{ "node": "Update Last Checked Timestamp", "type": "main", "index": 0 }]] }
+    "Schedule (every 5 min)": {
+      "main": [
+        [
+          {
+            "node": "Get Last Checked Timestamp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Last Checked Timestamp": {
+      "main": [
+        [
+          {
+            "node": "Parse Poll Cursor",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Recently Closed PRs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Poll Cursor": {
+      "main": [
+        [
+          {
+            "node": "Combine Cursor With PRs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Recently Closed PRs": {
+      "main": [
+        [
+          {
+            "node": "Combine Cursor With PRs",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Combine Cursor With PRs": {
+      "main": [
+        [
+          {
+            "node": "Filter Newly Merged",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Newly Merged": {
+      "main": [
+        [
+          {
+            "node": "Keep Newly Merged Into Main",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep Newly Merged Into Main": {
+      "main": [
+        [
+          {
+            "node": "Sort PRs Oldest First",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Sort PRs Oldest First": {
+      "main": [
+        [
+          {
+            "node": "Process PRs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process PRs": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Get Changed Files",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Attach PR Context To Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Changed Files": {
+      "main": [
+        [
+          {
+            "node": "Attach PR Context To Files",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Attach PR Context To Files": {
+      "main": [
+        [
+          {
+            "node": "Filter Changed agent.yaml Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Changed agent.yaml Files": {
+      "main": [
+        [
+          {
+            "node": "Any Agent Files?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Agent Files?": {
+      "main": [
+        [
+          {
+            "node": "Get PR Reviews",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Attach PR Context To Reviews",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Last Checked Timestamp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PR Reviews": {
+      "main": [
+        [
+          {
+            "node": "Attach PR Context To Reviews",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Attach PR Context To Reviews": {
+      "main": [
+        [
+          {
+            "node": "Pick Latest Approver",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Latest Approver": {
+      "main": [
+        [
+          {
+            "node": "Split Out Agent Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Out Agent Files": {
+      "main": [
+        [
+          {
+            "node": "Get File Content At Merge Commit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get File Content At Merge Commit": {
+      "main": [
+        [
+          {
+            "node": "Prepare Agent Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Content Hash": {
+      "main": [
+        [
+          {
+            "node": "Insert agent_versions Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert agent_versions Row": {
+      "main": [
+        [
+          {
+            "node": "Collapse Agent Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collapse Agent Results": {
+      "main": [
+        [
+          {
+            "node": "Update Last Checked Timestamp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Last Checked Timestamp": {
+      "main": [
+        [
+          {
+            "node": "Process PRs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Agent Record": {
+      "main": [
+        [
+          {
+            "node": "Compute Content Hash",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
   }
 }

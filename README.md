@@ -52,10 +52,14 @@ Promotion remains separate from deployment.
 
 ## Known gaps
 
-- The bookmark can advance past failed promotions, allowing a promotion
-  to be missed.
-- Approvers can be mixed up when several PRs are processed together.
-- Approvals can be stale after a force-push.
+- n8n promotion is not active yet. Until activation, use the documented
+  manual promotion process.
+- A PR without an approval on its final head commit, or with an
+  outstanding latest `CHANGES_REQUESTED` review, stops the queue.
+  Resolve the review or processing failure and rerun before later PRs
+  can be promoted.
+- Polling and GitHub API throttling can delay promotion, though the
+  bookmark does not advance past an incomplete PR.
 
 ## Setup checklist
 
