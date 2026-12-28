@@ -147,7 +147,7 @@
       "position": [2400, 300],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO audit.agent_versions (agent_id, git_commit, content_hash, approver, raw_content)\nVALUES ($1, $2, $3, $4, $5)\nON CONFLICT (agent_id, content_hash) DO NOTHING\nRETURNING version_id, agent_id, content_hash;",
+        "query": "INSERT INTO audit.agent_versions (agent_id, git_commit, content_hash, approver, raw_content)\nVALUES ($1, $2, $3, $4, $5)\nON CONFLICT (agent_id, git_commit) DO NOTHING\nRETURNING version_id, agent_id, content_hash;",
         "options": {
           "queryReplacement": "={{ [$json.agent_id, $json.git_commit, $json.content_hash, $json.approver, $json.raw_content] }}"
         }
@@ -166,7 +166,7 @@
         "operation": "executeQuery",
         "query": "UPDATE ops.poll_state SET value = $1, updated_at = clock_timestamp() WHERE key = 'agent_registry_last_merged_at';",
         "options": {
-          "queryReplacement": "={{ [ Math.max(...$('Filter Newly Merged').all().map(i => new Date(i.json.merged_at).getTime())) ] }}"
+          "queryReplacement": "={{ [ new Date(Math.max(...$('Filter Newly Merged').all().map(i => new Date(i.json.merged_at).getTime()))).toISOString() ] }}"
         }
       },
       "credentials": {
