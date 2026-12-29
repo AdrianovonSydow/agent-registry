@@ -10,22 +10,28 @@ so a 5-minute polling lag costs nothing on the traceability claim.
 
 ## What this workflow does, step by step
 
-1. Every 5 minutes, reads `ops.poll_state` to find the timestamp of
-   the last merged PR it already processed.
-2. Asks GitHub for recently closed PRs against `main`, sorted by
-   most recently updated.
-3. Filters to only PRs merged after that last-checked timestamp —
-   this is what makes polling idempotent: re-running never
-   reprocesses the same PR twice.
-4. For each newly merged PR, checks which changed files match
-   `agents/<id>/agent.yaml`.
-5. Pulls the PR's reviews, requires a real `APPROVED` review to
-   exist — throws and stops if not, refusing to promote an
-   unapproved merge.
-6. Hashes the file content at the merge commit, inserts the row into
-   `audit.agent_versions`.
-7. Updates `ops.poll_state` to the newest `merged_at` it saw, so the
-   next run starts from there.
+1. Every 5 minutes, reads `ops.poll_state` for the composite cursor:
+   merge time and PR number of the last fully processed PR.
+2. Fetches all pages of closed PRs targeting `main`, then keeps only
+   merged PRs after the cursor and sorts them oldest first.
+3. Processes one PR at a time. It fetches all changed-file pages and
+   keeps `agents/<id>/agent.yaml` files except files whose status is
+   `removed`.
+4. If no agent files remain, it advances the cursor for that PR and
+   continues.
+5. Otherwise, it fetches that PR's reviews once. For each reviewer, it
+   considers their latest non-`COMMENTED` review. An owner-authored PR
+   merged by the owner without an `APPROVED` review of its final head
+   commit is recorded with approver `self-approved:<login>`; this is
+   not an independent review. Any other PR requires at least one latest
+   `APPROVED` review on its final head commit. In both cases, no
+   reviewer's latest state may be `CHANGES_REQUESTED`.
+6. It hashes and inserts every remaining agent file from that PR.
+   Inserts use `(agent_id, git_commit)` for idempotency; a conflict is
+   treated as already recorded so a retry can complete.
+7. Only after all those inserts succeed does it update the cursor once
+   for that PR and continue to the next one. A processing failure stops
+   the run without advancing past the failing PR.
 
 No inbound exposure of anything. n8n only makes outbound calls to
 GitHub's API, same as your other LiteLLM/OpenClaw integrations
@@ -52,6 +58,13 @@ Two things need editing before this runs:
 - Every node showing `REPLACE_WITH_CREDENTIAL_ID`: attach real
   credentials (see step 4).
 
+On `main`, require a pull request and the validation status check.
+While there is one maintainer, set required approving reviews to 0;
+raise this to 1 when a second reviewer joins. An owner self-merged PR
+without review is recorded as `self-approved:<login>`, not as an
+independent review. Every other PR still requires an `APPROVED` review
+of its final head commit.
+
 ## 4. Credentials
 
 - **GitHub credential**: fine-grained Personal Access Token, scoped
@@ -67,32 +80,51 @@ Two things need editing before this runs:
 No webhook secret to configure this time — nothing to verify since
 nothing is receiving inbound requests.
 
-## 5. Activate the workflow
+## 5. Set the starting bookmark
+
+The SQL migration seeds the cursor in the distant past, so the first
+run would otherwise inspect historical merged PRs. If you want polling
+to start at activation time instead, run this update immediately before
+activating the workflow:
+
+```sql
+UPDATE ops.poll_state
+SET value = json_build_object(
+      'merged_at', clock_timestamp(),
+      'pr_number', 0
+    )::text,
+    updated_at = clock_timestamp()
+WHERE key = 'agent_registry_last_merged_at';
+```
+
+The workflow also accepts the original timestamp-only seed; after the
+first successfully processed PR, it stores the composite cursor format.
+
+## 6. Activate the workflow
 
 Toggle **Active**. It runs on its own every 5 minutes from then on —
 no GitHub-side webhook configuration needed at all.
 
-## Known limitations, honestly
+## When a PR blocks the queue
 
-- **Polling interval is a trade-off, not free.** 5 minutes means up
-  to 5 minutes between a merge and its promotion record existing.
-  Adjust the schedule node if you want tighter or looser.
-- **The "newest merged_at" bookmark only advances correctly if the
-  whole run succeeds.** If one agent's promotion fails partway
-  through a batch of several (transient GitHub or Postgres error),
-  the current logic still advances the bookmark using the max
-  `merged_at` across all newly-merged PRs in that run, which could
-  skip a retry of the failed one. Fine for a prototype; for
-  production, track per-PR success and only advance the bookmark
-  past PRs that fully succeeded.
-- **Re-approval after force-push is not checked.** If a PR is
-  approved, then changed via force-push, then merged without fresh
-  review, GitHub's API still shows the original approval, and this
-  workflow treats it as valid.
-- **GitHub API rate limits**: a 5-minute poll is well within
-  free-tier limits for any reasonable repo size. Worth checking
-  headroom (`GET /rate_limit`) if you add more repos or a tighter
-  interval later.
+The workflow stops at the first non-owner-self-merged PR with a missing
+final-head approval, any PR with an outstanding latest
+`CHANGES_REQUESTED` review, or an API/Postgres failure. Later PRs remain
+queued. Inspect the failed n8n execution, resolve the review or
+transient error, then rerun the workflow; any agent rows already
+inserted for that PR are safe to retry. Do not move the bookmark past an
+unresolved PR. If an authorized decision is made to skip it, document
+that disposition before manually advancing the composite cursor.
+
+The owner self-merge exception applies only when the owner authored and
+merged the PR without an independent review. While running
+`scripts/promote.py` by hand for that case, pass
+`self-approved:<login>` as the approver. For any other PR, pass the
+reviewer's GitHub username.
+
+Polling runs every 5 minutes, and GitHub API throttling can delay a run.
+Both delay processing but do not move the bookmark past an incomplete
+PR.
 
 ## Test it end to end
 

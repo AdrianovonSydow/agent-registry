@@ -24,44 +24,50 @@ which defeats the point of an independent approval record.
 2. Open a PR. GitHub Actions runs `scripts/validate.py` automatically
    — schema check plus policy lints (placeholder prompts, action-capable
    tools missing the approval flag, id/directory mismatches).
-3. A human reviews and approves the PR. **Set up branch protection on
-   `main` requiring at least one approving review and the validation
-   check to pass before merge is allowed** — without this, the workflow
-   is advisory, not enforced.
-4. On merge, the promotion step should run `scripts/promote.py
-   <agent_id> <commit_sha> <approver>`, which hashes the file content
-   and inserts a row into `audit.agent_versions`.
+3. Require PRs and the validation check on `main`. With one maintainer,
+   require 0 approving reviews; raise this to 1 when a second reviewer
+   joins. Every PR other than the owner's own PR merged by the owner
+   without a final-head approval needs an `APPROVED` review of its final
+   head commit.
+4. On merge, n8n promotes the PR. If the owner both wrote and merged
+   their own PR without a review, the record uses
+   `self-approved:<login>`; this is not an independent review.
 5. That row's `content_hash` becomes the `agent_version_hash` your
    agent runtime should pass into every row it writes to
    `audit.agent_event_log` for executions using this version.
 
-## Known gap: GitHub Actions can't reach your Postgres
+## Promotion path
 
-Your database is at `192.168.68.65`, LAN-only. GitHub-hosted runners
-have no path to it. Before relying on `.github/workflows/validate.yml`'s
-promote job, do one of:
+n8n is the intended promotion path but is not active yet. It will poll
+GitHub for merged PRs, check the PR reviews for an approver, hash the
+approved `agent.yaml` content at the merge commit, and insert a row into
+`audit.agent_versions` using credentials already scoped on the LAN.
 
-- **Self-hosted runner** (install on the NUC, polls GitHub, no inbound
-  ports needed) — heavier to maintain but keeps everything in GitHub.
-- **n8n webhook** (recommended, reuses what you already run): configure
-  a GitHub webhook on this repo for the `pull_request` merged event,
-  pointed at an n8n workflow that runs `promote.py` (or replicates its
-  logic in an n8n Postgres node) using credentials already scoped on
-  your LAN. This avoids exposing the database to the internet at all.
+GitHub Actions validates agent definitions but does not promote them.
+GitHub-hosted runners cannot reach the LAN-only Postgres database, and
+the n8n workflow avoids exposing that database to the internet.
 
-Until one of these is wired up, run `scripts/promote.py` manually
-after each approved merge — it still produces a correct, auditable
-row, it's just not automatic yet.
+Until n8n promotion is active, run `scripts/promote.py` manually after
+each merge. For an owner self-merged PR without a review, pass
+`self-approved:<login>` as the approver. For any other PR, pass the
+GitHub username of the reviewer who approved its final head commit, not
+the person who merged it.
+Promotion remains separate from deployment.
 
-## Known gap: approver identity in the workflow file
+## Known gaps
 
-The `validate.yml` workflow has a placeholder for looking up who
-actually approved the PR (GitHub's merge-commit author is usually
-the person who clicked "merge," not necessarily the reviewer who
-approved — these can differ). Before this is anything beyond a
-prototype, that step needs to call the GitHub API
-(`gh api repos/{owner}/{repo}/pulls/{pr}/reviews`) to pull the actual
-approving reviewer(s), not assume the committer.
+- n8n promotion is not active yet. Until activation, use the documented
+  manual promotion process.
+- An owner-authored PR merged by the owner without an `APPROVED` review
+  of its final head commit is recorded as `self-approved:<login>`, not
+  as an independent review. Every other PR needs an `APPROVED` review
+  of its final head commit.
+- A non-owner-self-merged PR without that approval, or any PR with an
+  outstanding latest `CHANGES_REQUESTED` review, stops the queue.
+  Resolve the review or processing failure and rerun before later PRs
+  can be promoted.
+- Polling and GitHub API throttling can delay promotion, though the
+  bookmark does not advance past an incomplete PR.
 
 ## Setup checklist
 
@@ -72,6 +78,7 @@ approving reviewer(s), not assume the committer.
    this structure.
 3. Enable branch protection on `main`: require PR review, require
    the validation status check.
-4. Wire up promotion via n8n or a self-hosted runner (see above).
-5. Add `AUDIT_DB_*` secrets to the repo (or to the n8n credential
-   store, if going that route).
+4. Fix the known gaps, then configure and activate the n8n polling
+   workflow as the intended promotion path (see `n8n/SETUP.md`).
+5. Store the n8n GitHub and Postgres credentials in the n8n credential
+   store.
