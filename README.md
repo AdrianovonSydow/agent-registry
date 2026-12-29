@@ -38,47 +38,30 @@ which defeats the point of an independent approval record.
 
 ## Promotion path
 
-n8n is the intended promotion path but is not active yet. It will poll
-GitHub for merged PRs, check the PR reviews for an approver, hash the
-approved `agent.yaml` content at the merge commit, and insert a row into
-`audit.agent_versions` using credentials already scoped on the LAN.
+n8n is the active promotion path and polls GitHub every 5 minutes for
+merged PRs. It checks the PR reviews for an approver, hashes the
+`agent.yaml` content at the merge commit, and writes approval records to
+`audit.agent_versions` in the `agent_audit` database. Its Postgres
+connection uses host `supabase-postgres`, port `5432`, and the
+`audit_promoter` role. The `07_agent_versions_fix.sql` migration has
+been applied to `agent_audit`.
 
 GitHub Actions validates agent definitions but does not promote them.
-GitHub-hosted runners cannot reach the LAN-only Postgres database, and
-the n8n workflow avoids exposing that database to the internet.
+Failed runs send a Telegram alert through the **Failure alerts to
+Telegram** workflow; keep that workflow published.
 
-Until n8n promotion is active, run `scripts/promote.py` manually after
-each merge. For an owner self-merged PR without a review, pass
-`self-approved:<login>` as the approver. For any other PR, pass the
-GitHub username of the reviewer who approved its final head commit, not
-the person who merged it.
 Promotion remains separate from deployment.
-
-## Known gaps
-
-- n8n promotion is not active yet. Until activation, use the documented
-  manual promotion process.
-- An owner-authored PR merged by the owner without an `APPROVED` review
-  of its final head commit is recorded as `self-approved:<login>`, not
-  as an independent review. Every other PR needs an `APPROVED` review
-  of its final head commit.
-- A non-owner-self-merged PR without that approval, or any PR with an
-  outstanding latest `CHANGES_REQUESTED` review, stops the queue.
-  Resolve the review or processing failure and rerun before later PRs
-  can be promoted.
-- Polling and GitHub API throttling can delay promotion, though the
-  bookmark does not advance past an incomplete PR.
 
 ## Setup checklist
 
-1. Run `scripts/sql/05_agent_versions.sql` against your `postgres`
-   database, `audit` schema (same place as the rest of the audit
-   log) — set the `CHANGE_ME` password for `audit_promoter` first.
+1. The active n8n workflow writes to `audit.agent_versions` in
+   `agent_audit`; `scripts/sql/07_agent_versions_fix.sql` has been
+   applied to that database.
 2. Create this repo on GitHub (or your git host of choice), push
    this structure.
-3. Enable branch protection on `main`: require PR review, require
-   the validation status check.
-4. Fix the known gaps, then configure and activate the n8n polling
-   workflow as the intended promotion path (see `n8n/SETUP.md`).
-5. Store the n8n GitHub and Postgres credentials in the n8n credential
-   store.
+3. Enable branch protection on `main`: require PRs and the validation
+   status check. With one maintainer, require 0 approving reviews;
+   raise this to 1 when a second reviewer joins.
+4. Keep the **Failure alerts to Telegram** workflow published so failed
+   promotion runs continue to send alerts.
+5. See `n8n/SETUP.md` for polling behavior and queue operations.
