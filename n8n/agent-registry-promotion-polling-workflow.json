@@ -540,7 +540,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "WITH inserted AS (\n  INSERT INTO audit.agent_versions (agent_id, git_commit, content_hash, approver, raw_content)\n  VALUES ($1, $2, $3, $4, $5)\n  ON CONFLICT (agent_id, git_commit) DO NOTHING\n  RETURNING 1\n)\nSELECT $6::timestamptz AS merged_at, $7::bigint AS pr_number;",
+        "query": "WITH inserted AS (\n  INSERT INTO audit.agent_versions (agent_id, git_commit, content_hash, approver, raw_content, merged_at)\n  VALUES ($1, $2, $3, $4, $5, $6::timestamptz)\n  ON CONFLICT (agent_id, git_commit) DO NOTHING\n  RETURNING 1\n)\nSELECT $6::timestamptz AS merged_at, $7::bigint AS pr_number;",
         "options": {
           "queryReplacement": "={{ [$json.agent_id, $json.git_commit, $json.content_hash, $json.approver, $json.raw_content, $json.merged_at, $json.pr_number] }}"
         }
