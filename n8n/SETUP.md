@@ -49,6 +49,9 @@ without review is recorded as `self-approved:<login>`, not as an
 independent review. Every other PR still requires an `APPROVED` review
 of its final head commit.
 
+If `promote.py` is ever run by hand for an owner's own merge, pass
+`self-approved:<login>` as the approver.
+
 ## Starting bookmark
 
 To reset the cursor to the current time and avoid processing older
@@ -82,6 +85,32 @@ that disposition before manually advancing the composite cursor.
 Polling runs every 5 minutes, and GitHub API throttling can delay a run.
 Both delay processing but do not move the bookmark past an incomplete
 PR.
+
+## Rebuilding or replacing credentials
+
+1. **Database:** apply `05_agent_versions.sql`,
+   `06_poll_state.sql`, and `07_agent_versions_fix.sql`, in that order,
+   to `agent_audit`. The `audit_promoter` login needs `USAGE` on schemas
+   `audit` and `ops`, `SELECT` and `INSERT` on `audit.agent_versions`,
+   `USAGE` on its `version_id` sequence, and `SELECT` and `UPDATE` on
+   `ops.poll_state`. Set its password interactively with
+   `\password audit_promoter` in `psql`, never in a file.
+2. **GitHub token:** use a fine-grained token scoped to `agent-registry`
+   only, with **Contents: Read-only** and **Pull requests: Read-only**.
+   It expires after 90 days; the current token expires around
+   29 March 2027. Create the replacement, paste it into the GitHub
+   credential in n8n, and test it.
+3. **Workflow:** replace `REPLACE_OWNER` and `REPLACE_REPO` in a copy
+   of the JSON, not in the repository file. Import the copy into n8n.
+4. **Postgres credential**, used by: *Get Last Checked Timestamp*,
+   *Insert agent_versions Row*, *Update Last Checked Timestamp*.
+5. **GitHub API credential**, used by: *Get Recently Closed PRs*,
+   *Get Changed Files*, *Get PR Details*, *Get PR Reviews*,
+   *Get File Content At Merge Commit*.
+6. Set the starting bookmark, run the workflow once by hand, check the
+   new row, then publish it.
+7. In the workflow settings, set **Error Workflow** to **Failure
+   alerts to Telegram**; that workflow must also be published.
 
 ## Verify a promotion
 
